@@ -1,0 +1,600 @@
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+
+-- Đang chờ trò chơi tải xong
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+-- Đang chờ người chơi địa phương tải xong
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- Hiển thị thông tin tác giả và lời nhắc
+local authorMessage = Instance.new("Message")
+authorMessage.Text = "kịch bản điều khiển nổi đối tượng đơn lẻ - tác giả: ciTiy\n制作灵感来源于反重力状态脚本\n1: 控制的物体可以载着别人一起飞，前提是你的网络流畅并且离控制的物体不远\n2: 按了停止翻转后再按任意移动键才能真正停止翻转\n3: 只能控制没被固定的物体！\n4: 只有能被蓝色框架标记的才是“可能”能控制的物体，物体太大控制时可能控制不了\n5: 最好不要短时间内连续点击并长按此脚本的控制按键，会出现颜色故障\n6：选好物体后可以关闭选择模式\n7: 此脚本为免费脚本，被倒卖骗了我不负责😰\n更新了控制面板ui大小调节功能，调节按钮在最底下\n感谢使用"
+authorMessage.Parent = Workspace
+delay(5, function()
+    authorMessage:Destroy()
+end)
+
+-- biến toàn cầu
+_G.selectedPart = nil
+_G.selectedHighlight = nil
+_G.floatSpeed = 10
+_G.moveDirection = Vector3.new(0, 1, 0)
+_G.flipX = 0
+_G.flipY = 0
+_G.flipZ = 0
+_G.rotationSpeed = 1
+
+-- Chức năng tự động kết nối lại khi nhân vật chết
+local function setupAutoReconnect()
+    LocalPlayer.CharacterAdded:Connect(function(character)
+        -- Đang chờ nhân vật tải hoàn toàn
+        character:WaitForChild("Humanoid")
+
+        -- Đặt lại bán kính mô phỏng
+        setupSimulationRadius()
+
+        print("Nhân vật đã được hồi sinh và kịch bản điều khiển nổi đã tự động kết nối lại.")
+    end)
+
+    LocalPlayer.CharacterRemoving:Connect(function()
+        -- Dừng điều khiển một cách an toàn khi nhân vật chết
+        if _G.selectedPart then
+            pcall(function()
+                StopP art()
+                removeHighlight()
+            end)
+            _G.selectedPart = nil
+        end
+    end)
+end
+
+-- Đặt bán kính mô phỏng
+loca l function setupSimulationRadius()
+    local success, err = pcall(function()
+        RunService.Heartbeat:Connect(function()
+            pcall(function()
+                sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+                sethiddenproperty(LocalPlayer, "MaxSimulationRadius", math.huge)
+            end)
+        end)
+    end)
+
+    if not success then
+        warn("Thiết lập bán kính mô phỏng thất bại: " .. tostring(err))
+    end
+end
+
+setupSimulationRadius()
+setupAutoReconnect() -- Bắt đầu kết nối lại tự động
+
+-- Tạo hiệu ứng nổi bật
+local function createHighlight(part)
+    if _G.selectedHighlight then
+        _G.selectedHighlight:Destroy()
+        _G.selectedHighlight = nil
+    end
+
+    local highlight = Instance.new("SelectionBox")
+    highlight.Name = "FloatingHighlight"
+    highlight.Adornee = part
+    highlight.Color3 = Color3.fromRGB(0, 0, 255) -- màu xanh da trời
+    highlight.LineThickness = 0.05
+    highlight.Parent = part
+
+    _G.selectedHighlight = highlight
+    return highlight
+end
+
+-- Loại bỏ hiệu ứng làm nổi bật
+local function removeHighlight()
+    if _G.selectedHighlight then
+        _G.selectedHighlight:Destroy()
+        _G.selectedHighlight = nil
+    end
+end
+
+-- Chức năng của bộ phận xử lý
+local function ProcessPart(part)
+    if not part or not part.Parent then return end
+
+    -- Loại bỏ sức mạnh thể chất cũ
+    for _, child in ipairs(part:GetChildren()) do
+        if child:IsA("BodyVelocity") or child:IsA("BodyAngularVelocity") or 
+           child:IsA("BodyForce") or child:IsA("BodyGyro") or 
+           child:IsA("BodyPosition") or child:IsA("BodyThrust") then
+            child:Destroy()
+        end
+    end
+
+    -- Tăng cường sức mạnh thể chất
+    local bodyVelocity = Instance.new("BodyVelocity")
+    bodyVelocity.Velocity = _G.moveDirection.Unit * _G.floatSpeed
+    bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bodyVelocity.Parent = part
+
+    -- Thêm vận tốc góc để thực hiện thao tác lật
+    local bodyAngularVelocity = Instance.new("BodyAngularVelocity")
+    bodyAngularVelocity.AngularVelocity = Vector3.new(_G.flipX, _G.flipY, _G.flipZ) * _G.rotationSpeed
+    bodyAngularVelocity.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    bodyAngularVelocity.Parent = part
+end
+
+-- Dừng chuyển động của các bộ phận
+local function StopPart()
+    if _G.selectedPart then
+        for _, child in ipairs(_G.selectedPart:GetChildren()) do
+            if child:IsA("BodyVelocity") or child:IsA("BodyAngularVelocity") then
+                child:Destroy()
+            end
+        end
+    end
+end
+
+-- Ngăn các bộ phận bị lật
+local function StopFlip()
+    if _G.selectedPart then
+        for _, child in ipairs(_G.selectedPart:GetChildren()) do
+            if child:IsA("BodyAngularVelocity") then
+                child:Destroy()
+            end
+        end
+        -- Đặt lại giá trị lật
+        _G.flipX = 0
+        _G.flipY = 0
+        _G.flipZ = 0
+    end
+end
+
+-- Cập nhật chuyển động của các bộ phận
+local function UpdatePartMovement()
+    if _G.selectedPart then
+        StopPart()
+        ProcessPart(_G.selectedPart)
+    end
+end
+
+-- Kiểm tra xem các bộ phận có thể điều khiển được không
+local function IsPartControllable(part)
+    return part:IsA("Part") and not part.Anchored and not part.Parent:FindFirstChild("Humanoid") and 
+           not part.Parent:FindFirstChild("Head") and part.Parent ~= LocalPlayer.Character
+end
+
+-- Chọn chức năng bộ phận
+local function SelectPart(part)
+    -- Kiểm tra xem các bộ phận có thể điều khiển được không
+    if IsPartControllable(part) then
+        -- Nếu đã có các bộ phận được chọn，Hủy bỏ lựa chọn
+        if _G.selectedPart and _G.selectedPart ~= part then
+            removeHighlight()
+            StopPart()
+        end
+
+        -- Chọn các bộ phận mới
+        _G.selectedPart = part
+        createHighlight(part)
+        ProcessPart(part)
+        return true
+    end
+    return false
+end
+
+-- Hủy bỏ việc lựa chọn các bộ phận
+local function DeselectPart()
+    if _G.selectedPart then
+        removeHighlight()
+        StopPart()
+        _G.selectedPart = nil
+    end
+end
+
+-- Chức năng phát hiện tia
+local function getTargetPart()
+    local camera = Workspace.CurrentCamera
+    local mousePos = UserInputService:GetMouseLocation()
+    local unitRay = camera:ViewportPointToRay(mousePos.X, mousePos.Y)
+    local ray = Ray.new(unitRay.Origin, unitRay.Direction * 1000)
+
+    local part, position = Workspace:FindPartOnRay(ray, LocalPlayer.Character)
+    return part
+end
+
+-- Thu được định hướng dựa trên quan điểm
+local function getCameraRelativeDirection(direction)
+    local camera = Workspace.CurrentCamera
+    if not camera then return direction end
+
+    local cameraCFrame = camera.CFrame
+    local relativeDirection = Vector3.new(0, 0, 0)
+
+    -- Chuyển đổi hướng của hệ tọa độ thế giới sang hướng dựa trên điểm nhìn
+    if direction == Vector3.new(0, 0, 1) then -- Trước
+        relativeDirection = cameraCFrame.LookVector
+        relativeDirection = Vector3.new(relativeDirection.X, 0, relativeDirection.Z).Unit
+    elseif direction == Vector3.new(0, 0, -1) then -- Sau
+        relativeDirection = -cameraCFrame.LookVector
+        relativeDirection = Vector3.new(relativeDirection.X, 0, relativeDirection.Z).Unit
+    elseif direction == Vector3.new(-1, 0, 0) then -- Trái
+        relativeDirection = -cameraCFrame.RightVector
+        relativeDirection = Vector3.new(relativeDirection.X, 0, relativeDirection.Z).Unit
+    elseif direction == Vector3.new(1, 0, 0) then -- Phải
+        relativeDirection = cameraCFrame.RightVector
+        relativeDirection = Vector3.new(relativeDirection.X, 0, relativeDirection.Z).Unit
+    else
+        -- Giữ nguyên hướng lên và xuống
+        relativeDirection = direction
+    end
+
+    return relativeDirection
+end
+
+-- Các hàm cho phép kéo thả các phần tử giao diện người dùng
+local function MakeDraggable(gui)
+    gui.Active = true
+    gui.Draggable = true
+
+    local dragHandle = Instance.new("Frame")
+    dragHandle.Name = "DragHandle"
+    dragHandle.Size = UDim2.new(0, 20, 0, 20)
+    dragHandle.Position = UDim2.new(1, -20, 0, 0)
+    dragHandle.BackgroundColor3 = Color3.fromRGB(150, 150, 150)
+    dragHandle.BorderSizePixel = 0
+    dragHandle.Parent = gui
+
+    local gripIcon = Instance.new("TextLabel")
+    gripIcon.Name = "GripIcon"
+    gripIcon.Size = UDim2.new(1, 0, 1, 0)
+    gripIcon.Position = UDim2.new(0, 0, 0, 0)
+    gripIcon.Text = "≡"
+    gripIcon.TextColor3 = Color3.new(1, 1, 1)
+    gripIcon.BackgroundTransparency = 1
+    gripIcon.TextSize = 14
+    gripIcon.Parent = dragHandle
+
+    dragHandle.Active = true
+    dragHandle.Draggable = true
+end
+
+-- Tạo giao diện người dùng thân thiện với thiết bị di động
+local function CreateMobileGUI()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "SingleObjectFloatingControl"
+    screenGui.ResetOnSpawn = false  -- Ngăn giao diện người dùng biến mất khi hồi sinh
+    screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    -- Nút chọn chế độ - Di chuyển đến góc trên bên phải
+    local selectModeButton = Instance.new("TextButton")
+    selectModeButton.Name = "SelectModeToggle"
+    selectModeButton.Size = UDim2.new(0, 150, 0, 50)
+    selectModeButton.Position = UDim2.new(1, -160, 0, 10) -- Góc trên bên phải
+    selectModeButton.Text = "Chọn chế độ: đóng cửa"
+    selectModeButton.TextSize = 16
+    selectModeButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    selectModeButton.TextColor3 = Color3.new(1, 1, 1)
+    selectModeButton.Parent = screenGui
+
+    MakeDraggable(selectModeButton)
+
+    -- Bảng điều khiển
+    local controlPanel = Instance.new("Frame")
+    controlPanel.Name = "ControlPanel"
+    controlPanel.Size = UDim2.new(0, 300, 0, 650) -- Tăng chiều cao để phù hợp với nút mới
+    controlPanel.Position = UDim2.new(0.5, -150, 0.5, -325)
+    controlPanel.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    controlPanel.BackgroundTransparency = 0.3
+    controlPanel.BorderSizePixel = 0
+    controlPanel.Visible = false
+    controlPanel.Parent = screenGui
+
+    MakeDraggable(controlPanel)
+
+    -- Điều khiển tỷ lệ giao diện người dùng
+    local uiScale = Instance.new("UIScale")
+    uiScale.Scale = 1.0
+    uiScale.Parent = controlPanel
+
+    local scaleLabel = Instance.new("TextLabel")
+    scaleLabel.Name = "ScaleLabel"
+    scaleLabel.Size = UDim2.new(1, 0, 0, 40)
+    scaleLabel.Position = UDim2.new(0, 0, 0, 570)
+    scaleLabel.Text = "Kích thước giao diện người dùng: 1.0"
+    scaleLabel.TextColor3 = Color3.new(1, 1, 1)
+    scaleLabel.BackgroundTransparency = 1
+    scaleLabel.TextSize = 20
+    scaleLabel.Parent = controlPanel
+
+    local scaleUpButton = Instance.new("TextButton")
+    scaleUpButton.Name = "ScaleUp"
+    scaleUpButton.Size = UDim2.new(0, 60, 0, 60)
+    scaleUpButton.Position = UDim2.new(0.7, 0, 0, 600)
+    scaleUpButton.Text = "+"
+    scaleUpButton.TextSize = 30
+    scaleUpButton.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
+    scaleUpButton.TextColor3 = Color3.new(1, 1, 1)
+    scaleUpButton.Parent = controlPanel
+
+    local scaleDownButton = Instance.new("TextButton")
+    scaleDownButton.Name = "ScaleDown"
+    scaleDownButton.Size = UDim2.new(0, 60, 0, 60)
+    scaleDownButton.Position = UDim2.new(0.3, 0, 0, 600)
+    scaleDownButton.Text = "-"
+    scaleDownButton.TextSize = 30
+    scaleDownButton.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    scaleDownButton.TextColor3 = Color3.new(1, 1, 1)
+    scaleDownButton.Parent = controlPanel
+
+    -- Điều khiển tốc độ
+    local speedLabel = Instance.new("TextLabel")
+    speedLabel.Name = "SpeedLabel"
+    speedLabel.Size = UDim2.new(1, 0, 0, 40)
+    speedLabel.Position = UDim2.new(0, 0, 0, 10)
+    speedLabel.Text = "tốc độ: " .. _G.floatSpeed
+    speedLabel.TextColor3 = Color3.new(1, 1, 1)
+    speedLabel.BackgroundTransparency = 1
+    speedLabel.TextSize = 20
+    speedLabel.Parent = controlPanel
+
+    -- Nút tăng tốc
+    local speedUpButton = Instance.new("TextButton")
+    speedUpButton.Name = "SpeedUp"
+    speedUpButton.Size = UDim2.new(0, 60, 0, 60)
+    speedUpButton.Position = UDim2.new(0.7, 0, 0, 60)
+    speedUpButton.Text = "+"
+    speedUpButton.TextSize = 30
+    speedUpButton.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
+    speedUpButton.TextColor3 = Color3.new(1, 1, 1)
+    speedUpButton.Parent = controlPanel
+
+    -- Nút giảm tốc độ
+    local speedDownButton = Instance.new("TextButton")
+    speedDownButton.Name = "SpeedDown"
+    speedDownButton.Size = UDim2.new(0, 60, 0, 60)
+    speedDownButton.Position = UDim2.new(0.3, 0, 0, 60)
+    speedDownButton.Text = "-"
+    speedDownButton.TextSize = 30
+    speedDownButton.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    speedDownButton.TextColor3 = Color3.new(1, 1, 1)
+    speedDownButton.Parent = controlPanel
+
+    -- Nút dừng di chuyển
+    local stopButton = Instance.new("TextButton")
+    stopButton.Name = "Stop"
+    stopButton.Size = UDim2.new(0, 100, 0, 40)
+    stopButton.Position = UDim2.new(0.5, -50, 0, 130)
+    stopButton.Text = "Dừng lại"
+    stopButton.TextSize = 16
+    stopButton.BackgroundColor3 = Color3.fromRGB(200, 100, 100)
+    stopButton.TextColor3 = Color3.new(1, 1, 1)
+    stopButton.Parent = controlPanel
+
+    -- Nút dừng lật
+    local stopFlipButton = Instance.new("TextButton")
+    stopFlipButton.Name = "StopFlip"
+    stopFlipButton.Size = UDim2.new(0, 100, 0, 40)
+    stopFlipButton.Position = UDim2.new(0.5, -50, 0, 180)
+    stopFlipButton.Text = "Đừng lật nữa"
+    stopFlipButton.TextSize = 16
+    stopFlipButton.BackgroundColor3 = Color3.fromRGB(200, 100, 100)
+    stopFlipButton.TextColor3 = Color3.new(1, 1, 1)
+    stopFlipButton.Parent = controlPanel
+
+    -- Tiêu đề điều khiển hướng
+    local directionLabel = Instance.new("TextLabel")
+    directionLabel.Name = "DirectionLabel"
+    directionLabel.Size = UDim2.new(1, 0, 0, 40)
+    directionLabel.Position = UDim2.new(0, 0, 0, 230)
+    directionLabel.Text = "Hướng chuyển động (Dựa trên quan điểm)"
+    directionLabel.TextColor3 = Color3.new(1, 1, 1)
+    directionLabel.BackgroundTransparency = 1
+    directionLabel.TextSize = 20
+    directionLabel.Parent = controlPanel
+
+    -- Lưới nút điều hướng
+    local directions = {
+        {name = "向上", dir = Vector3.new(0, 1, 0), pos = UDim2.new(0.5, -30, 0, 280)},
+        {name = "向下", dir = Vector3.new(0, -1, 0), pos = UDim2.new(0.5, -30, 0, 350)},
+        {name = "向前", dir = Vector3.new(0, 0, 1), pos = UDim2.new(0.2, -30, 0, 315)},
+        {name = "向后", dir = Vector3.new(0, 0, -1), pos = UDim2.new(0.8, -30, 0, 315)},
+        {name = "向左", dir = Vector3.new(-1, 0, 0), pos = UDim2.new(0.05, -30, 0, 315)},
+        {name = "向右", dir = Vector3.new(1, 0, 0), pos = UDim2.new(0.95, -30, 0, 315)}
+    }
+
+    for i, dirInfo in ipairs(directions) do
+        local button = Instance.new("TextButton")
+        button.Name = dirInfo.name
+        button.Size = UDim2.new(0, 60, 0, 60)
+        button.Position = dirInfo.pos
+        button.Text = dirInfo.name
+        button.TextSize = 14
+        button.BackgroundColor3 = Color3.fromRGB(100, 100, 200)
+        button.TextColor3 = Color3.new(1, 1, 1)
+        button.Parent = controlPanel
+
+        button.MouseButton1Click:Connect(function()
+            -- Sử dụng hướng dựa trên khung nhìn
+            _G.moveDirection = getCameraRelativeDirection(dirInfo.dir)
+            UpdatePartMovement()
+
+            local originalColor = button.BackgroundColor3
+            button.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+            delay(0.2, function()
+                button.BackgroundColor3 = originalColor
+            end)
+        end)
+    end
+
+    -- Tiêu đề điều khiển lật
+    local flipLabel = Instance.new("TextLabel")
+    flipLabel.Name = "FlipLabel"
+    flipLabel.Size = UDim2.new(1, 0, 0, 40)
+    flipLabel.Position = UDim2.new(0, 0, 0, 390)
+    flipLabel.Text = "Điều khiển lật"
+    flipLabel.TextColor3 = Color3.new(1, 1, 1)
+    flipLabel.BackgroundTransparency = 1
+    flipLabel.TextSize = 20
+    flipLabel.Parent = controlPanel
+
+    -- Nút lật
+    local flipButtons = {
+        {name = "Lật sang trái", axis = "Y", value = -1, pos = UDim2.new(0.2, -30, 0, 440)},
+        {name = "Lật sang phải", axis = "Y", value = 1, pos = UDim2.new(0.8, -30, 0, 440)},
+        {name = "Lật lên", axis = "X", value = 1, pos = UDim2.new(0.5, -30, 0, 400)},
+        {name = "Lật xuống", axis = "X", value = -1, pos = UDim2.new(0.5, -30, 0, 480)}
+    }
+
+    for i, flipInfo in ipairs(flipButtons) do
+        local button = Instance.new("TextButton")
+        button.Name = flipInfo.name
+        button.Size = UDim2.new(0, 60, 0, 40)
+        button.Position = flipInfo.pos
+        button.Text = flipInfo.name
+        button.TextSize = 14
+        button.BackgroundColor3 = Color3.fromRGB(200, 100, 100)
+        button.TextColor3 = Color3.new(1, 1, 1)
+        button.Parent = controlPanel
+
+        button.MouseButton1Click:Connect(function()
+            if flipInfo.axis == "X" then
+                _G.flipX = flipInfo.value
+            elseif flipInfo.axis == "Y" then
+                _G.flipY = flipInfo.value
+            elseif flipInfo.axis == "Z" then
+                _G.flipZ = flipInfo.value
+            end
+
+            UpdatePartMovement()
+
+            local originalColor = button.BackgroundColor3
+            button.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+            delay(0.2, function()
+                button.BackgroundColor3 = originalColor
+            end)
+        end)
+    end
+
+    -- Nút đóng bảng điều khiển
+    local closeButton = Instance.new("TextButton")
+    closeButton.Name = "ClosePanel"
+    closeButton.Size = UDim2.new(0, 100, 0, 40)
+    closeButton.Position = UDim2.new(0.5, -50, 0, 530)
+    closeButton.Text = "Đóng bảng điều khiển"
+    closeButton.TextSize = 16
+    closeButton.BackgroundColor3 = Color3.fromRGB(200, 100, 100)
+    closeButton.TextColor3 = Color3.new(1, 1, 1)
+    closeButton.Parent = controlPanel
+
+    -- Nút mở bảng điều khiển - Di chuyển đến góc trên bên phải
+    local openPanelButton = Instance.new("TextButton")
+    openPanelButton.Name = "OpenPanel"
+    openPanelButton.Size = UDim2.new(0, 120, 0, 40)
+    openPanelButton.Position = UDim2.new(1, -160, 0, 70) -- Góc trên bên phải，Bên dưới nút chọn chế độ
+    openPanelButton.Text = "Mở bảng điều khiển"
+    openPanelButton.TextSize = 14
+    openPanelButton.BackgroundColor3 = Color3.fromRGB(100, 100, 200)
+    openPanelButton.TextColor3 = Color3.new(1, 1, 1)
+    openPanelButton.Visible = true
+    openPanelButton.Parent = screenGui
+
+    MakeDraggable(openPanelButton)
+
+    -- Chọn trạng thái chế độ
+    local selectMode = false
+
+    -- Xử lý sự kiện nhấp chuột
+    local function onMouseClick()
+        if not selectMode then return end
+
+        local targetPart = getTargetPart()
+        if targetPart then
+            if _G.selectedPart == targetPart then
+                -- Nếu bạn nhấp vào phần đã chọn，Hủy bỏ lựa chọn
+                DeselectPart()
+            else
+                -- Hãy thử chọn các bộ phận mới（Nếu nó không thể kiểm soát được，Sẽ không có thông báo nào hiện lên）
+                SelectPart(targetPart)
+            end
+        end
+    end
+
+    -- Kết nối các sự kiện nhấp chuột
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or 
+           input.UserInputType == Enum.UserInputType.Touch then
+            onMouseClick()
+        end
+    end)
+
+    -- Chức năng thu phóng giao diện người dùng
+    scaleUpButton.MouseButton1Click:Connect(function()
+        uiScale.Scale = math.min(uiScale.Scale + 0.1, 1.5)
+        scaleLabel.Text = "Kích thước giao diện người dùng: " .. string.format("%.1f", uiScale.Scale)
+        local originalColor = scaleUpButton.BackgroundColor3
+        scaleUpButton.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+        delay(0.2, function()
+            scaleUpButton.BackgroundColor3 = originalColor
+        end)
+    end)
+
+    scaleDownButton.MouseButton1Click:Connect(function()
+        uiScale.Scale = math.max(uiScale.Scale - 0.1, 0.5)
+        scaleLabel.Text = "Kích thước giao diện người dùng: " .. string.format("%.1f", uiScale.Scale)
+        local originalColor = scaleDownButton.BackgroundColor3
+        scaleDownButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+        delay(0.2, function()
+            scaleDownButton.BackgroundColor3 = originalColor
+        end)
+    end)
+
+-- Chức năng nút tốc độ
+speedUpButton.MouseButton1Click:Connect(function()
+    _G.floatSpeed = math.clamp(_G.floatSpeed + 5, 1, 100)  -- Đổi 50 thành 100
+    speedLabel.Text = "tốc độ: " .. _G.floatSpeed
+    UpdatePartMovement()
+
+    local originalColor = speedUpButton.BackgroundColor3
+    speedUpButton.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+    delay(0.2, function()
+        speedUpButton.BackgroundColor3 = originalColor
+    end)
+end)
+
+speedDownButton.MouseButton1Click:Connect(function()
+    _G.floatSpeed = math.clamp(_G.floatSpeed - 5, 1, 100)  -- Đổi 50 thành 100
+    speedLabel.Text = "tốc độ: " .. _G.floatSpeed
+    UpdatePartMovement()
+
+    local originalColor = speedDownButton.BackgroundColor3
+    speedDownButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    delay(0.2, function()
+        speedDownButton.BackgroundColor3 = originalColor
+    end)
+end)
+
+    -- Chức năng nút dừng di chuyển
+    stopButton.MouseButton1Click:Connect(function()
+        _G.floatSpeed = 0
+        UpdatePartMovement()
+        speedLabel.Text = "tốc độ: " .. _G.floatSpeed
+
+        local originalColor = stopButton.BackgroundColor3
+        stopButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+        delay(0.2, function()
+            stopButton.BackgroundColor3 = originalColor
+        end)
+    end)
+
+    -- Chức năng nút lật dừng
+    stopFlipButton.MouseButton1Click:Connect(function()
+        Stop
